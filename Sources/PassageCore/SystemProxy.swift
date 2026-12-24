@@ -18,29 +18,22 @@ public struct SystemProxy: Sendable {
     let file: URL
     let isListening: @Sendable (Int) -> Bool
 
-    public init(file: URL, run: @escaping Runner = SystemProxy.networksetup,
+    private let setUndo: @Sendable (Int, [[String]]) -> Void
+
+    /// The real thing, with a password prompt when macOS requires one.
+    public init(file: URL, helper: AdminHelper) {
+        self.init(file: file, run: { try helper.run($0) }, setUndo: { helper.setUndo(port: $0, $1) })
+    }
+
+    public init(file: URL, run: @escaping Runner, setUndo: @escaping @Sendable (Int, [[String]]) -> Void = { _, _ in },
                 isListening: @escaping @Sendable (Int) -> Bool = { Ports.isListening($0) }) {
         self.file = file
         runner = run
+        self.setUndo = setUndo
         self.isListening = isListening
     }
 
     @discardableResult private func run(_ args: [String]) throws -> String { try runner(args) }
-
-    public static let networksetup: Runner = { args in
-        let p = Process(), out = Pipe()
-        p.executableURL = URL(filePath: "/usr/sbin/networksetup")
-        p.arguments = args
-        p.standardOutput = out
-        p.standardError = out
-        try p.run()
-        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else {
-            throw PassageError("macOS didn't allow the proxy change. \(text.trimmingCharacters(in: .whitespacesAndNewlines))")
-        }
-        return text
-    }
 
     static let bypass = ["localhost", "127.0.0.1", "*.local", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"]
 
@@ -90,13 +83,24 @@ public struct SystemProxy: Sendable {
             try JSONEncoder().encode(before).write(to: file, options: .atomic)
         }
         do {
+            setUndo(port, (saved()?.services ?? []).flatMap { undo($0, port: port) })
             for name in names {
                 try run(["-setwebproxy", name, "127.0.0.1", String(port)])
                 try run(["-setsecurewebproxy", name, "127.0.0.1", String(port)])
                 try run(["-setsocksfirewallproxy", name, "127.0.0.1", String(port)])
                 try run(["-setproxybypassdomains", name] + Self.bypass)
-                try run(["-setautoproxystate", name, "off"])
-                try run(["-setproxyautodiscovery", name, "off"])
+                // Rarely on, so skip the slow no-op.
+                let before = try read(name)
+                if before.autoURLOn { try run(["-setautoproxystate", name, "off"]) }
+                if before.autoDiscovery { try run(["-setproxyautodiscovery", name, "off"]) }
+            }
+            // Trust what macOS reports, not that the commands ran.
+            let ours = Endpoint(on: true, host: "127.0.0.1", port: port)
+            for name in names {
+                let now = try read(name)
+                guard now.web == ours, now.secure == ours, now.socks == ours else {
+                    throw PassageError("macOS didn't keep the proxy change for \(name).")
+                }
             }
         } catch {
             restore()
@@ -114,24 +118,32 @@ public struct SystemProxy: Sendable {
             guard now.web == ours || now.secure == ours || now.socks == ours else { continue }
             do { try put(old, port: saved.port) } catch { failed = true }
         }
-        if !failed { try? FileManager.default.removeItem(at: file) }
+        if !failed {
+            setUndo(saved.port, [])
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     public var needsRestore: Bool { saved() != nil }
 
     private func put(_ s: Service, port: Int) throws {
-        let kinds = [("web", s.web), ("secureweb", s.secure), ("socksfirewall", s.socks)]
-        for (kind, e) in kinds {
+        for command in undo(s, port: port) { try run(command) }
+    }
+
+    private func undo(_ s: Service, port: Int) -> [[String]] {
+        var out: [[String]] = []
+        for (kind, e) in [("web", s.web), ("secureweb", s.secure), ("socksfirewall", s.socks)] {
             // Another app's local proxy that has since quit would leave the Mac offline.
             let local = ["127.0.0.1", "localhost", "::1"].contains(e.host)
             let usable = e.on && e.port != port && (!local || isListening(e.port))
-            if !e.host.isEmpty, e.port > 0, e.port != port { try run(["-set\(kind)proxy", s.name, e.host, String(e.port)]) }
-            try run(["-set\(kind)proxystate", s.name, usable ? "on" : "off"])
+            if !e.host.isEmpty, e.port > 0, e.port != port { out.append(["-set\(kind)proxy", s.name, e.host, String(e.port)]) }
+            out.append(["-set\(kind)proxystate", s.name, usable ? "on" : "off"])
         }
-        try run(["-setproxybypassdomains", s.name] + (s.bypass.isEmpty ? ["Empty"] : s.bypass))
-        if !s.autoURL.isEmpty { try run(["-setautoproxyurl", s.name, s.autoURL]) }
-        try run(["-setautoproxystate", s.name, s.autoURLOn ? "on" : "off"])
-        try run(["-setproxyautodiscovery", s.name, s.autoDiscovery ? "on" : "off"])
+        out.append(["-setproxybypassdomains", s.name] + (s.bypass.isEmpty ? ["Empty"] : s.bypass))
+        if !s.autoURL.isEmpty { out.append(["-setautoproxyurl", s.name, s.autoURL]) }
+        out.append(["-setautoproxystate", s.name, s.autoURLOn ? "on" : "off"])
+        out.append(["-setproxyautodiscovery", s.name, s.autoDiscovery ? "on" : "off"])
+        return out
     }
 
     struct Saved: Codable { var port: Int; var services: [Service] }

@@ -119,7 +119,24 @@ public struct Routing: Codable, Hashable, Sendable {
     public var region = ""
     public var regionDirect = true
     public var restViaServer = true
+    /// Services the user moved to the other line, by `Service.id`.
+    public var movedServices: Set<String> = []
     public init() {}
+
+    public func viaServer(_ service: Service) -> Bool { service.viaServer != movedServices.contains(service.id) }
+
+    public mutating func move(_ service: Service) { movedServices.formSymmetricDifference([service.id]) }
+
+    /// Files saved by earlier versions lack the newer fields, and must still open.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        smart = try c.decodeIfPresent(Bool.self, forKey: .smart) ?? smart
+        rules = try c.decodeIfPresent([SiteRule].self, forKey: .rules) ?? rules
+        region = try c.decodeIfPresent(String.self, forKey: .region) ?? region
+        regionDirect = try c.decodeIfPresent(Bool.self, forKey: .regionDirect) ?? regionDirect
+        restViaServer = try c.decodeIfPresent(Bool.self, forKey: .restViaServer) ?? restViaServer
+        movedServices = try c.decodeIfPresent(Set<String>.self, forKey: .movedServices) ?? movedServices
+    }
 }
 
 public struct AppData: Codable, Sendable {

@@ -137,6 +137,10 @@ final class FakeMac: @unchecked Sendable {
             d.servers.append(s)
             l.add(Usage(up: Int64(gb[i] * 1e8), down: Int64(gb[i] * 9e8)), server: s.id)
         }
+        for (tag, mb) in ["proxy:youtube": 5200, "proxy:ai": 310, "proxy:github": 940, "proxy:google": 620, "proxy:telegram": 180, "proxy": 760,
+                          "direct:apple": 3900, "direct:spotify": 1240, "proxy:spotify": 45, "direct:country-de": 2100, "direct:games": 8300, "direct:microsoft": 260] {
+            l.add(Usage(up: Int64(mb) * 50_000, down: Int64(mb) * 950_000), tag: tag)
+        }
         d.selected = d.servers[0].id
         d.routing.region = "DE"
         d.routing.rules = [SiteRule(domain: "github.com", viaServer: true), SiteRule(domain: "wikipedia.org", viaServer: true), SiteRule(domain: "apple.com", viaServer: false)]

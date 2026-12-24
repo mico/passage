@@ -26,6 +26,7 @@ struct TrafficPage: View {
                     }
                     .pickerStyle(.segmented).labelsHidden().controlSize(.large)
                 }
+                ServiceBreakdown(period: period)
                 ForEach(model.data.subscriptions.filter { !model.servers(in: $0.id).isEmpty }) { sub in subscription(sub) }
                 if !own.isEmpty { ownServers }
             }
@@ -132,6 +133,82 @@ struct TrafficPage: View {
     }
 }
 
+/// How much went through the server and how much went direct, and what it was for.
+private struct ServiceBreakdown: View {
+    @Environment(AppModel.self) private var model
+    var period: Period
+
+    var body: some View {
+        let list = model.ledger.services(period)
+        let server = list.reduce(0) { $0 + $1.server.total }, direct = list.reduce(0) { $0 + $1.direct.total }
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .bottom) {
+                figure("Through the server", server, .chartBlue)
+                Spacer()
+                figure("Direct", direct, .routeOrange, .trailing)
+            }
+            .accessibilityElement(children: .combine)
+            if list.isEmpty {
+                Text("Nothing counted yet. Connect, and services appear here as you use them.").foregroundStyle(.secondary)
+            } else {
+                GeometryReader { geo in bar(server, direct, of: server + direct, geo.size.width) }.frame(height: 14).accessibilityHidden(true)
+                Grid(alignment: .trailing, horizontalSpacing: 18, verticalSpacing: 12) {
+                    GridRow {
+                        Text("")
+                        Text("")
+                        Text("Now")
+                        Text("Server")
+                        Text("Direct")
+                    }
+                    .font(.callout).foregroundStyle(.secondary).accessibilityHidden(true)
+                    ForEach(list) { row($0, largest: list.map(\.total).max() ?? 1) }
+                }
+                Text(note).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var note: String {
+        let since = model.ledger.servicesSince.map { "Counted by service since \($0.formatted(date: .abbreviated, time: .omitted)). " } ?? ""
+        return (period == .today ? "" : since) + "Apps that ignore the Mac's proxy settings aren't included."
+    }
+
+    private func row(_ s: ServiceUse, largest: Int64) -> some View {
+        GridRow {
+            Text(s.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            GeometryReader { geo in bar(s.server.total, s.direct.total, of: largest, geo.size.width) }
+                .frame(width: 130, height: 8).accessibilityHidden(true)
+            Text(model.serviceSpeed[s.id].map { rate($0) } ?? "").foregroundStyle(.secondary).frame(width: 84, alignment: .trailing)
+                .accessibilityLabel(model.serviceSpeed[s.id].map { "Now \(rate($0))" } ?? "Not in use now")
+            amount(s.server.total, .chartBlue).accessibilityLabel("Server \(formatBytes(s.server.total))")
+            amount(s.direct.total, .routeOrange).accessibilityLabel("Direct \(formatBytes(s.direct.total))")
+        }
+        .font(.title3).monospacedDigit()
+    }
+
+    private func amount(_ bytes: Int64, _ color: Color) -> some View {
+        Text(bytes == 0 ? "–" : formatBytes(bytes)).fontWeight(.semibold).foregroundStyle(bytes == 0 ? .secondary : color).frame(width: 76, alignment: .trailing)
+    }
+
+    private func figure(_ title: String, _ bytes: Int64, _ color: Color, _ side: HorizontalAlignment = .leading) -> some View {
+        VStack(alignment: side, spacing: 0) {
+            Text(title).foregroundStyle(.secondary)
+            Text(formatBytes(bytes)).font(.title.bold()).foregroundStyle(color).monospacedDigit()
+        }
+    }
+
+    private func bar(_ server: Int64, _ direct: Int64, of whole: Int64, _ full: CGFloat) -> some View {
+        // Anything used at all stays visible.
+        func width(_ bytes: Int64) -> CGFloat { bytes == 0 ? 0 : max(3, full * CGFloat(bytes) / CGFloat(max(whole, 1))) }
+        return HStack(spacing: server > 0 && direct > 0 ? 2 : 0) {
+            Color.routeBlue.frame(width: width(server))
+            Color.routeOrange.frame(width: width(direct))
+            Spacer(minLength: 0)
+        }
+        .frame(width: full, alignment: .leading).background(.white.opacity(0.1)).clipShape(.capsule)
+    }
+}
+
 // MARK: - Sites
 
 struct SitesPage: View {
@@ -172,6 +249,9 @@ struct SitesPage: View {
                         if let i = x.rules.firstIndex(of: rule) { x.rules[i].viaServer.toggle() }
                     } }
                     .contextMenu { Button("Remove \(rule.domain)", role: .destructive) { model.setRouting { $0.rules.removeAll { $0 == rule } } } }
+                }
+                ForEach(Service.all.filter { r.viaServer($0) == via }) { service in
+                    chip(service.name, via) { model.setRouting { $0.move(service) } }
                 }
                 if !r.region.isEmpty, r.regionDirect != via {
                     chip("Sites in \(Locale.current.localizedString(forRegionCode: r.region) ?? r.region)", via) { model.setRouting { $0.regionDirect.toggle() } }
@@ -305,6 +385,14 @@ struct SettingsPage: View {
                     }
                 }
             } header: { Text("Subscriptions") } footer: { Text("Passage updates these twice a day.") }
+            Section {
+                LabeledContent("Site lists") {
+                    HStack {
+                        Text(model.listsUpdated.map { "Updated \($0.formatted(.relative(presentation: .named)))" } ?? "Not downloaded yet")
+                        Button(model.isUpdatingLists ? "Updating" : "Update now") { Task { await model.updateLists() } }.disabled(model.isUpdatingLists)
+                    }
+                }
+            } footer: { Text("Smart uses these to recognize services and countries. Passage updates them every week.") }
             Section("About") {
                 LabeledContent("Passage", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Development")
                 LabeledContent("Files") { Button("Show in Finder") { NSWorkspace.shared.open(model.paths.home) } }
