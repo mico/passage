@@ -13,41 +13,66 @@ public enum XrayConfig {
         }
     }
 
+    /// Every line and service has an outbound of its own, because the core counts bytes per outbound.
+    static func tag(viaServer: Bool, _ counted: String = "") -> String {
+        (viaServer ? "proxy" : "direct") + (counted.isEmpty ? "" : ":" + counted)
+    }
+
     public static func main(server: Server, routing: Routing, rules data: RuleData, port: Int, metricsPort: Int) -> [String: Any] {
-        var rules: [[String: Any]] = [
-            ["type": "field", "outboundTag": "direct", "domain": ["full:localhost", "domain:local", "domain:lan", "domain:home.arpa"]],
-            ["type": "field", "outboundTag": "direct", "ip": privateRanges],
-        ]
+        var rules: [[String: Any]] = [], tags = [tag(viaServer: true), tag(viaServer: false)]
+        func add(_ field: String, _ values: [String], viaServer: Bool, _ counted: String = "") {
+            guard !values.isEmpty else { return }
+            let t = tag(viaServer: viaServer, counted)
+            if !tags.contains(t) { tags.append(t) }
+            rules.append(["type": "field", "outboundTag": t, field: values])
+        }
+        func add(_ s: Service, viaServer: Bool) {
+            add("domain", s.domains + s.lists.filter(data.sites.contains).map { "geosite:" + $0 }, viaServer: viaServer, s.countedAs)
+            add("ip", s.ips, viaServer: viaServer, s.countedAs)
+        }
+        add("domain", ["full:localhost", "domain:local", "domain:lan", "domain:home.arpa"], viaServer: false, Service.home)
+        add("ip", privateRanges, viaServer: false, Service.home)
         var strategy = "AsIs"
         if routing.smart {
             for via in [true, false] {
-                let domains = routing.rules.filter { $0.viaServer == via }.map { "domain:" + $0.domain }
-                if !domains.isEmpty {
-                    rules.append(["type": "field", "outboundTag": via ? "proxy" : "direct", "domain": domains])
+                let groups = Dictionary(grouping: routing.rules.filter { $0.viaServer == via }) { Service.counting($0.domain) ?? "" }
+                for (counted, sites) in groups.sorted(by: { $0.key < $1.key }) {
+                    add("domain", sites.map { "domain:" + $0.domain }, viaServer: via, counted)
                 }
             }
+            // Before the region, because its list also names some of these companies' domains.
+            for service in Service.all {
+                let via = routing.viaServer(service)
+                if service.id == "google" { add(Service.youtube, viaServer: via) }
+                add(service, viaServer: via)
+            }
             let region = routing.region.lowercased()
-            if !region.isEmpty, routing.regionDirect == routing.restViaServer {
-                // Only needed when the region is treated differently from the rest.
-                let tag = routing.regionDirect ? "direct" : "proxy"
+            // Only needed when the region is treated differently from the rest.
+            let special = !region.isEmpty && routing.regionDirect == routing.restViaServer
+            if special {
                 var domains = ["domain:" + region]
                 if region == "ru" { domains += ["domain:xn--p1ai", "domain:su"] }
                 for name in [region, "category-" + region, "geolocation-" + region] where data.sites.contains(name) {
                     domains.append("geosite:" + name)
                     break
                 }
-                rules.append(["type": "field", "outboundTag": tag, "domain": domains])
-                if data.ips.contains(region) {
-                    rules.append(["type": "field", "outboundTag": tag, "ip": ["geoip:" + region]])
-                    strategy = "IPIfNonMatch"
-                }
+                add("domain", domains, viaServer: !routing.regionDirect, Service.country(region))
+            }
+            for service in Service.counted { add(service, viaServer: routing.restViaServer) }
+            if special, data.ips.contains(region) {
+                add("ip", ["geoip:" + region], viaServer: !routing.regionDirect, Service.country(region))
+                strategy = "IPIfNonMatch"
             }
             if !routing.restViaServer {
                 rules.append(["type": "field", "outboundTag": "direct", "network": "tcp,udp"])
             }
+        } else {
+            for service in [Service.youtube] + Service.all + Service.counted { add(service, viaServer: true) }
         }
         return [
             "log": ["loglevel": "warning"],
+            // Rereads the site lists from disk, so an update applies without dropping connections.
+            "geodata": ["cron": "*/10 * * * *"],
             // Lookups for routing go through the server, so they don't reveal sites to the local network.
             "dns": ["servers": ["https://1.1.1.1/dns-query"], "tag": "dns"],
             "inbounds": [[
@@ -55,10 +80,10 @@ public enum XrayConfig {
                 "settings": ["udp": true],
                 "sniffing": ["enabled": true, "destOverride": ["http", "tls"], "routeOnly": true],
             ] as [String: Any]],
-            "outbounds": [
-                outbound(server, tag: "proxy"),
-                ["tag": "direct", "protocol": "freedom", "settings": ["finalRules": [["action": "allow"]]]],
-            ],
+            "outbounds": tags.map { t -> [String: Any] in
+                t.hasPrefix("proxy") ? outbound(server, tag: t)
+                    : ["tag": t, "protocol": "freedom", "settings": ["finalRules": [["action": "allow"]]]]
+            },
             "routing": ["domainStrategy": strategy, "rules": [
                 ["type": "field", "inboundTag": ["dns"], "outboundTag": "proxy"] as [String: Any],
             ] + rules] as [String: Any],

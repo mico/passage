@@ -40,6 +40,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             source.resume()
             signals.append(source)
         }
+        // A first launch has no Dock icon to bring its window forward, so do it here.
+        if Self.model.data.servers.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { Navigator.shared.show() }
+        }
         let center = NotificationCenter.default
         center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { n in
             let id = (n.object as? NSWindow)?.identifier?.rawValue ?? ""

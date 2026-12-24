@@ -4,20 +4,20 @@ import Network
 import Testing
 @testable import PassageCore
 
-/// Answers every request with 204, or with a body when the path is /bytes/N.
+/// Answers every request with 204, or with a body when the path is /bytes/N. Serves only the files when given some.
 final class TinyWeb: @unchecked Sendable {
     let port: Int
     private let listener: NWListener
-    init() throws {
+    init(files: [String: Data] = [:]) throws {
         port = Ports.free(1)[0]
         listener = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: UInt16(port))!)
         listener.newConnectionHandler = { c in
             c.start(queue: .global())
-            Self.serve(c)
+            Self.serve(c, files)
         }
         listener.start(queue: .global())
     }
-    static func serve(_ c: NWConnection) {
+    static func serve(_ c: NWConnection, _ files: [String: Data]) {
         c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, done, error in
             guard let data, error == nil else { return c.cancel() }
             let path = String(decoding: data, as: UTF8.self).split(separator: " ").dropFirst().first.map(String.init) ?? ""
@@ -25,7 +25,11 @@ final class TinyWeb: @unchecked Sendable {
             if let n = path.components(separatedBy: "/bytes/").dropFirst().first.flatMap({ Int($0) }) {
                 reply = Data("HTTP/1.1 200 OK\r\nContent-Length: \(n)\r\n\r\n".utf8) + Data(count: n)
             }
-            c.send(content: reply, completion: .contentProcessed { _ in if done { c.cancel() } else { serve(c) } })
+            if !files.isEmpty {
+                let file = files[path]
+                reply = Data("HTTP/1.1 \(file == nil ? "404 Not Found" : "200 OK")\r\nContent-Length: \(file?.count ?? 0)\r\n\r\n".utf8) + (file ?? Data())
+            }
+            c.send(content: reply, completion: .contentProcessed { _ in if done { c.cancel() } else { serve(c, files) } })
         }
     }
     deinit { listener.cancel() }
@@ -137,7 +141,7 @@ let page = URL(string: "http://test.example/")!
         d.routing.region = "RU"
         try paths.save(d, to: paths.data)
         let proxy = SystemProxy(file: paths.proxyBackup, run: { try mac.run($0) }, isListening: { _ in true })
-        return AppModel(paths: paths, proxy: proxy, page: page, changesSystemProxy: true)
+        return AppModel(paths: paths, proxy: proxy, page: page, changesSystemProxy: true, listSources: [])
     }
 
     @Test func everyProtocolCarriesTraffic() async throws {
@@ -180,6 +184,9 @@ let page = URL(string: "http://test.example/")!
         let first = local.servers[0].id, second = local.servers[4].id
         #expect(await until(6) { m.ledger.usage(first, .today).total > 2_000_000 })
         #expect(m.ledger.usage(first, .today).total < 2_200_000)
+
+        let nearby = m.ledger.services(.today).first { $0.id == "home" }
+        #expect(nearby.map { $0.direct.total > 300_000 && $0.server.total == 0 } == true)
 
         // Changing server keeps macOS on the same port the whole time.
         m.connect(to: local.servers[4])
@@ -233,9 +240,19 @@ let page = URL(string: "http://test.example/")!
         #expect(m.phase == .off && mac.web("Wi-Fi").hasPrefix("false") && mac.web("USB LAN").hasPrefix("false"))
         #expect(!FileManager.default.fileExists(atPath: paths.pid.path))
         m.connect()
-        #expect(await until { m.phase == .on })
+        #expect(await until { m.phase == .on }, "\(m.phase) \(m.problem ?? "") \(m.events.suffix(4).map(\.text)) \(m.coreLog.suffix(4))")
         m.shutdown()
         #expect(mac.web("Wi-Fi").hasPrefix("false"))
+    }
+
+    @Test func survivesAPortTakenAtTheLastMoment() async throws {
+        let setup = try LocalServer.paths(), local = try await LocalServer(setup)
+        for _ in 0..<3 {
+            let models = try (0..<4).map { _ in try model(FakeMac(), LocalServer.paths(), local.servers) }
+            models.forEach { $0.connect() }
+            for m in models { #expect(await until { m.phase == .on }, "\(m.phase) \(m.problem ?? "")") }
+            models.forEach { $0.shutdown() }
+        }
     }
 
     @Test func recoversAfterACrash() async throws {

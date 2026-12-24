@@ -97,6 +97,27 @@ let uuid = "11111111-2222-3333-4444-555555555555"
         #expect(l.usage("b", .all, now: day).total == 0)
     }
 
+    @Test func servicesByLine() throws {
+        let now = Date(timeIntervalSince1970: 1_798_000_000), old = now.addingTimeInterval(-60 * 86400)
+        // Files from before services were counted must keep their totals.
+        let saved = #"{"days":{"a":{"2026-12-23":{"up":1,"down":2}}},"imported":{},"sinceReport":{"s":7}}"#
+        var l = try JSONDecoder().decode(Ledger.self, from: Data(saved.utf8))
+        #expect(l.usage("a", .all).total == 3 && l.sinceReport["s"] == 7 && l.services(.all).isEmpty)
+
+        l.add(Usage(up: 0, down: 500), tag: "direct:spotify", on: old)
+        l.add(Usage(up: 0, down: 50), tag: "direct:spotify", on: old.addingTimeInterval(86400))
+        l.add(Usage(up: 0, down: 100), tag: "direct:spotify", on: now)
+        l.add(Usage(up: 5, down: 5), tag: "proxy:spotify", on: now)
+        l.add(Usage(up: 0, down: 900), tag: "proxy", on: now)
+        l.add(Usage(up: 0, down: 300), tag: "proxy:youtube", on: now)
+        l = try JSONDecoder().decode(Ledger.self, from: JSONEncoder().encode(l))
+        let today = l.services(.today, now: now)
+        #expect(today.map(\.name) == ["YouTube", "Spotify", "Everything else"])
+        #expect(today[1].server.total == 10 && today[1].direct.total == 100)
+        #expect(l.services(.all, now: now).first { $0.id == "spotify" }?.direct.total == 650)
+        #expect(l.servicesSince == old)
+    }
+
     @Test func sinceProviderReport() {
         var l = Ledger()
         l.add(Usage(up: 5, down: 5), server: "a", subscription: "s")

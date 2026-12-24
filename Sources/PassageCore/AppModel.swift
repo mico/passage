@@ -22,10 +22,15 @@ public final class AppModel {
     public private(set) var ownInternet: Bool?
     public private(set) var speed = Usage()
     public private(set) var directSpeed = Usage()
+    /// Bytes per second on both lines together, by service id. Only the ones in use.
+    public private(set) var serviceSpeed: [String: Int64] = [:]
     /// Recent test results per server, newest last.
     public private(set) var tests: [String: [Check]] = [:]
     public private(set) var isTesting = false
     public private(set) var isUpdating = false
+    public private(set) var isUpdatingLists = false
+    /// When the site lists used by Smart were last known to be current.
+    public private(set) var listsUpdated: Date?
     public private(set) var events: [Event] = []
     /// The last thing that went wrong, in plain words.
     public var problem: String?
@@ -36,6 +41,8 @@ public final class AppModel {
     private let proxy: SystemProxy
     private let changesSystemProxy: Bool
     private let page: URL
+    private let listSources: [URL]
+    @ObservationIgnored private var lastListTry = Date.distantPast
     @ObservationIgnored private var core: Core?
     /// Proxy changes run strictly one after another, so a late "on" can never follow an "off".
     @ObservationIgnored private let proxyQueue = DispatchQueue(label: "passage.proxy")
@@ -58,9 +65,12 @@ public final class AppModel {
     public static let preferredPort = 17890
 
     public init(paths: Paths = .standard, proxy: SystemProxy? = nil, page: URL = Probe.page,
-                changesSystemProxy: Bool = ProcessInfo.processInfo.environment["PASSAGE_NO_SYSTEM_PROXY"] == nil) {
+                changesSystemProxy: Bool = ProcessInfo.processInfo.environment["PASSAGE_NO_SYSTEM_PROXY"] == nil,
+                listSources: [URL] = RuleLists.sources) {
         self.paths = paths
-        self.proxy = proxy ?? SystemProxy(file: paths.proxyBackup)
+        self.listSources = listSources
+        listsUpdated = RuleLists.date(paths)
+        self.proxy = proxy ?? SystemProxy(file: paths.proxyBackup, helper: AdminHelper())
         self.page = page
         self.changesSystemProxy = changesSystemProxy
         let existed = FileManager.default.fileExists(atPath: paths.data.path)
@@ -88,6 +98,7 @@ public final class AppModel {
         updater = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.updateSubscriptions(olderThan: 12 * 3600)
+                await self?.updateLists(olderThan: 7 * 86400)
                 try? await Task.sleep(for: .seconds(1800))
             }
         }
@@ -194,19 +205,18 @@ public final class AppModel {
         ownInternet = nil
         do {
             try paths.installCore()
+            listsUpdated = RuleLists.date(paths)
             // Keep the same port while connected, since macOS already points at it.
             if !wasOn || port == 0 { port = Ports.pick(Self.preferredPort) }
-            metricsPort = Ports.free(1).first ?? port + 1
-            let config = XrayConfig.main(server: server, routing: data.routing, rules: paths.ruleData(region: data.routing.region),
-                                         port: port, metricsPort: metricsPort)
-            let new = try Core(paths: paths, config: config, onExit: { [weak self] in
-                Task { @MainActor in self?.coreStopped(mine) }
-            })
-            core = new
-            selectedForCounting = server
-            lastPoll = .now
-            try? String(new.pid).write(to: paths.pid, atomically: true, encoding: .utf8)
-            try await new.waitUntilReady(port: port)
+            do { try await startCore(server, mine) } catch {
+                // Another app may have taken the port since it was picked. Not possible to move while
+                // connected, because macOS already points at it.
+                guard mine == generation, !wasOn, core?.log.contains(where: { $0.contains("address already in use") }) == true else { throw error }
+                await stopCore()
+                guard mine == generation else { return }
+                port = Ports.free(1).first ?? port + 1
+                try await startCore(server, mine)
+            }
             guard mine == generation else { return }
 
             let probe = Probe(port: port, url: page)
@@ -245,11 +255,26 @@ public final class AppModel {
         }
     }
 
+    private func startCore(_ server: Server, _ mine: Int) async throws {
+        metricsPort = Ports.free(1).first ?? port + 1
+        let config = XrayConfig.main(server: server, routing: data.routing, rules: paths.ruleData(region: data.routing.region),
+                                     port: port, metricsPort: metricsPort)
+        let new = try Core(paths: paths, config: config, onExit: { [weak self] in
+            Task { @MainActor in self?.coreStopped(mine) }
+        })
+        core = new
+        selectedForCounting = server
+        lastPoll = .now
+        try? String(new.pid).write(to: paths.pid, atomically: true, encoding: .utf8)
+        try await new.waitUntilReady(port: port)
+    }
+
     public func disconnect() {
         generation += 1
         phase = .off
         speed = Usage()
         directSpeed = Usage()
+        serviceSpeed = [:]
         problem = nil
         note("Disconnected.")
         live = false
@@ -356,16 +381,21 @@ public final class AppModel {
         guard metricsPort > 0, let server, let all = await Core.counters(metricsPort: metricsPort) else { return }
         let seconds = max(0.5, Date.now.timeIntervalSince(lastPoll))
         lastPoll = .now
-        func delta(_ tag: String) -> Usage {
-            guard let now = all[tag] else { return Usage() }
-            return deltas[tag, default: CounterDelta()].update(now)
-        }
         func rate(_ u: Usage) -> Usage { Usage(up: Int64(Double(u.up) / seconds), down: Int64(Double(u.down) / seconds)) }
-        let used = delta("proxy")
+        var used = Usage(), direct = Usage(), active: [String: Int64] = [:]
+        for (tag, now) in all {
+            let use = deltas[tag, default: CounterDelta()].update(now)
+            guard use.total > 0 else { continue }
+            let (viaServer, id) = Ledger.split(tag)
+            if viaServer { used += use } else { direct += use }
+            active[id, default: 0] += rate(use).total
+            ledger.add(use, tag: tag)
+        }
         ledger.add(used, server: server.id, subscription: server.subscriptionID)
         if phase == .on {
             speed = rate(used)
-            directSpeed = rate(delta("direct"))
+            directSpeed = rate(direct)
+            serviceSpeed = active
         }
         if Date.now.timeIntervalSince(lastSave) > 30 { saveLedger() }
     }
@@ -518,6 +548,29 @@ public final class AppModel {
         }
         save()
         saveLedger()
+    }
+
+    /// Fetches newer site lists. A running core picks them up within ten minutes.
+    public func updateLists(olderThan age: TimeInterval = 0) async {
+        guard !isUpdatingLists, !listSources.isEmpty else { return }
+        if age > 0 {
+            // The files are large, so don't keep retrying when they can't be reached.
+            guard Date.now.timeIntervalSince(listsUpdated ?? .distantPast) >= age, Date.now.timeIntervalSince(lastListTry) >= 6 * 3600 else { return }
+        }
+        // Nothing to update before the first server is used.
+        guard age == 0 || FileManager.default.isExecutableFile(atPath: paths.core.path) else { return }
+        isUpdatingLists = true
+        defer { isUpdatingLists = false }
+        lastListTry = .now
+        do {
+            try paths.installCore()
+            let changed = try await RuleLists.update(paths, routing: data.routing, port: phase == .on ? port : nil, sources: listSources)
+            listsUpdated = RuleLists.date(paths)
+            note(changed ? "Updated the site lists." : "The site lists are already up to date.")
+        } catch {
+            note(error.localizedDescription)
+            if age == 0 { problem = error.localizedDescription }
+        }
     }
 
     public var coreLog: [String] { core?.log ?? [] }

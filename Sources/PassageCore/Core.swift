@@ -15,6 +15,8 @@ public struct Paths: Sendable {
     public var proxyBackup: URL { home.appending(path: "proxy-before.json") }
     public var pid: URL { home.appending(path: "core.pid") }
     public var bin: URL { home.appending(path: "bin") }
+    /// Where new site lists wait until they are checked.
+    public var newLists: URL { home.appending(path: "new-lists") }
     public var core: URL { bin.appending(path: "xray") }
 
     public func prepare() throws {
@@ -47,7 +49,7 @@ public struct Paths: Sendable {
         }
         try prepare()
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)
-        for name in ["geoip.dat", "geosite.dat"] where !fm.fileExists(atPath: bin.appending(path: name).path) {
+        for name in RuleLists.files where !fm.fileExists(atPath: bin.appending(path: name).path) {
             if let found = sources.map({ $0.appending(path: name) }).first(where: { fm.fileExists(atPath: $0.path) }) {
                 try fm.copyItem(at: found, to: bin.appending(path: name))
             }
@@ -60,15 +62,19 @@ public struct Paths: Sendable {
          URL(filePath: "/Applications/v2rayN.app/Contents/MacOS/bin")]
     }
 
-    public func ruleData(region: String) -> XrayConfig.RuleData {
-        var out = XrayConfig.RuleData()
-        let r = region.lowercased()
-        guard !r.isEmpty else { return out }
+    public func ruleData(region: String, in folder: URL? = nil) -> XrayConfig.RuleData {
+        var out = XrayConfig.RuleData(), files: [String: Data] = [:]
+        for name in RuleLists.files {
+            files[name] = try? Data(contentsOf: (folder ?? bin).appending(path: name), options: .mappedIfSafe)
+        }
         func has(_ code: String, in file: String) -> Bool {
-            guard let data = try? Data(contentsOf: bin.appending(path: file), options: .mappedIfSafe) else { return false }
+            guard let data = files[file] else { return false }
             // Protobuf: field 1, length, then the category name in capitals.
             return data.range(of: Data([0x0A, UInt8(code.utf8.count)] + Array(code.uppercased().utf8) + [0x12])) != nil
         }
+        for name in Set(([Service.youtube] + Service.all + Service.counted).flatMap(\.lists)) where has(name, in: "geosite.dat") { out.sites.insert(name) }
+        let r = region.lowercased()
+        guard !r.isEmpty else { return out }
         for name in [r, "category-" + r, "geolocation-" + r] where has(name, in: "geosite.dat") { out.sites.insert(name) }
         if has(r, in: "geoip.dat") { out.ips.insert(r) }
         return out
@@ -128,7 +134,12 @@ public final class Core: @unchecked Sendable {
                 try? await Task.sleep(for: .milliseconds(80))
                 throw PassageError(Self.explain(log))
             }
-            if Ports.isListening(port) { return }
+            if Ports.isListening(port) {
+                // Something else may own the port, in which case this core is about to stop.
+                try await Task.sleep(for: .milliseconds(60))
+                if process.isRunning { return }
+                continue
+            }
             try await Task.sleep(for: .milliseconds(40))
         }
         throw PassageError("The Xray core didn't start in time.")
@@ -141,6 +152,23 @@ public final class Core: @unchecked Sendable {
         let end = Date.now.addingTimeInterval(1.5)
         while process.isRunning, Date.now < end { usleep(20_000) }
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+    }
+
+    /// Whether the core can load a configuration with the lists in a folder. Starts nothing.
+    static func accepts(_ config: [String: Any], core: URL, lists: URL) throws -> Bool {
+        let p = Process(), input = Pipe()
+        p.executableURL = core
+        p.arguments = ["run", "-test", "-c", "stdin:"]
+        p.environment = ["XRAY_LOCATION_ASSET": lists.path, "HOME": NSHomeDirectory()]
+        p.standardInput = input
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        let json = try JSONSerialization.data(withJSONObject: config)
+        try p.run()
+        try? input.fileHandleForWriting.write(contentsOf: json)
+        try? input.fileHandleForWriting.close()
+        p.waitUntilExit()
+        return p.terminationStatus == 0
     }
 
     public static func explain(_ log: [String]) -> String {
