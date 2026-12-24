@@ -23,6 +23,12 @@ public struct Service: Identifiable, Hashable, Sendable {
 
     /// The first match wins, so Google comes before the journals, which include Google Scholar.
     public static let all: [Service] = [
+        // Often the largest downloads on a Mac used for development. Before Google, which owns some of these.
+        Service("downloads", "Developer downloads", viaServer: true,
+                domains: ["pypi.org", "pythonhosted.org", "anaconda.org", "anaconda.com", "npmjs.org", "npmjs.com", "yarnpkg.com", "nodejs.org",
+                          "docker.io", "docker.com", "ghcr.io", "pkg-containers.githubusercontent.com", "quay.io", "brew.sh", "crates.io",
+                          "static.rust-lang.org", "rubygems.org", "proxy.golang.org", "sum.golang.org", "dl.google.com",
+                          "maven.org", "repo.maven.apache.org", "plugins.gradle.org", "services.gradle.org", "cdn.cocoapods.org"].map { "domain:" + $0 }),
         // Country lists name some Google domains as direct, although pages that need them also need the rest of Google.
         Service("google", "Google", viaServer: true, lists: ["google"],
                 domains: ["domain:google.com", "domain:googleapis.com", "domain:gstatic.com", "domain:googleusercontent.com", "domain:youtube.com"]),

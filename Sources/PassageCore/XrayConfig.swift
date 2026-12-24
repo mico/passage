@@ -70,7 +70,8 @@ public enum XrayConfig {
             for service in [Service.youtube] + Service.all + Service.counted { add(service, viaServer: true) }
         }
         return [
-            "log": ["loglevel": "warning"],
+            // The connections are listed for AppMeter, which keeps only the port and the line of each.
+            "log": ["loglevel": "warning", "access": "/dev/stdout"],
             // Rereads the site lists from disk, so an update applies without dropping connections.
             "geodata": ["cron": "*/10 * * * *"],
             // Lookups for routing go through the server, so they don't reveal sites to the local network.

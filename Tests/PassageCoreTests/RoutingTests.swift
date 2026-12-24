@@ -12,7 +12,7 @@ final class RouteProbe {
     private let web: TinyWeb
 
     init(_ paths: Paths, _ routing: Routing) async throws {
-        web = try TinyWeb()
+        web = try await TinyWeb()
         let ports = Ports.free(2)
         let nobody = Server(kind: .trojan, name: "", address: "127.0.0.1", port: 1, secret: "x")
         var config = XrayConfig.main(server: nobody, routing: routing, rules: paths.ruleData(region: routing.region), port: ports[0], metricsPort: ports[1])
@@ -107,7 +107,7 @@ struct RoutingTests {
         for (host, tag) in [
             "audio-fa.scdn.co": "direct:spotify", "api.spotify.com": "proxy:spotify", "rr1---sn-abc.googlevideo.com": "proxy:youtube",
             "www.google.com": "proxy:google", "www.netflix.com": "proxy:netflix", "149.154.167.50": "proxy:telegram", "chatgpt.com": "proxy:ai",
-            "api.github.com": "proxy:github", "www.apple.com": "direct:apple", "music.apple.com": "proxy:apple", "www.baidu.com": "direct:country-cn",
+            "api.github.com": "proxy:github", "files.pythonhosted.org": "proxy:downloads", "registry.npmjs.org": "proxy:downloads", "www.apple.com": "direct:apple", "music.apple.com": "proxy:apple", "www.baidu.com": "direct:country-cn",
             "192.168.1.1": "direct:home", "example.org": "direct", "example.com": "proxy",
         ] { #expect(await probe.tag(host) == tag, "\(host)") }
         r.smart = false
@@ -138,14 +138,14 @@ struct RoutingTests {
         return paths
     }
 
-    private func source(_ lists: [String: Data], sum: String? = nil) throws -> (web: TinyWeb, url: URL) {
+    private func source(_ lists: [String: Data], sum: String? = nil) async throws -> (web: TinyWeb, url: URL) {
         var files: [String: Data] = [:]
         for (name, data) in lists {
             let real = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
             files["/" + name] = data
             files["/" + name + ".sha256sum"] = Data("\(sum ?? real)  \(name)\n".utf8)
         }
-        let web = try TinyWeb(files: files)
+        let web = try await TinyWeb(files: files)
         return (web, URL(string: "http://127.0.0.1:\(web.port)/")!)
     }
 
@@ -158,16 +158,16 @@ struct RoutingTests {
         let entry = Data([0x0A, 3]) + Data("NEW".utf8) + Data([0x12, 15, 0x08, 2, 0x12, 11]) + Data("new.example".utf8)
         let newSite = oldSite + Data([0x0A, UInt8(entry.count)]) + entry
 
-        let wrongSum = try source(["geosite.dat": newSite, "geoip.dat": ip], sum: String(repeating: "0", count: 64))
-        let broken = try source(["geosite.dat": oldSite.prefix(oldSite.count / 2) + Data(repeating: 0xFF, count: 5000), "geoip.dat": ip])
-        let lacking = try source(["geosite.dat": Data([0x0A, UInt8(entry.count)]) + entry, "geoip.dat": ip])
+        let wrongSum = try await source(["geosite.dat": newSite, "geoip.dat": ip], sum: String(repeating: "0", count: 64))
+        let broken = try await source(["geosite.dat": oldSite.prefix(oldSite.count / 2) + Data(repeating: 0xFF, count: 5000), "geoip.dat": ip])
+        let lacking = try await source(["geosite.dat": Data([0x0A, UInt8(entry.count)]) + entry, "geoip.dat": ip])
         for bad in [wrongSum, broken, lacking] {
             await #expect(throws: PassageError.self) { try await RuleLists.update(paths, routing: r, port: nil, sources: [bad.url]) }
             #expect(try Data(contentsOf: site) == oldSite)
             #expect(!FileManager.default.fileExists(atPath: paths.newLists.path))
         }
 
-        let good = try source(["geosite.dat": newSite, "geoip.dat": ip])
+        let good = try await source(["geosite.dat": newSite, "geoip.dat": ip])
         #expect(try await RuleLists.update(paths, routing: r, port: nil, sources: [wrongSum.url, good.url]))
         #expect(try Data(contentsOf: site) == newSite)
         #expect(try Data(contentsOf: paths.bin.appending(path: "geoip.dat")) == ip)
@@ -180,14 +180,14 @@ struct RoutingTests {
         let lists = try Dictionary(uniqueKeysWithValues: names.map { ($0, try Data(contentsOf: paths.bin.appending(path: $0))) })
         for n in names { try FileManager.default.removeItem(at: paths.bin.appending(path: n)) }
         #expect(RuleLists.date(paths) == nil)
-        let good = try source(lists)
+        let good = try await source(lists)
         #expect(try await RuleLists.update(paths, routing: Routing(), port: nil, sources: [good.url]))
         #expect(RuleLists.date(paths) != nil)
     }
 
     @Test @MainActor func updatesOldListsByItself() async throws {
         let paths = try ownLists(), site = paths.bin.appending(path: "geosite.dat")
-        let same = try source(Dictionary(uniqueKeysWithValues: RuleLists.files.map { ($0, try Data(contentsOf: paths.bin.appending(path: $0))) }))
+        let same = try await source(Dictionary(uniqueKeysWithValues: RuleLists.files.map { ($0, try Data(contentsOf: paths.bin.appending(path: $0))) }))
         func model() -> AppModel { AppModel(paths: paths, changesSystemProxy: false, listSources: [same.url]) }
         let week: TimeInterval = 7 * 86400
 
