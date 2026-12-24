@@ -24,6 +24,8 @@ public final class AppModel {
     public private(set) var directSpeed = Usage()
     /// Bytes per second on both lines together, by service id. Only the ones in use.
     public private(set) var serviceSpeed: [String: Int64] = [:]
+    /// What each app used since Passage opened, largest first.
+    public private(set) var apps: [AppUse] = []
     /// Recent test results per server, newest last.
     public private(set) var tests: [String: [Check]] = [:]
     public private(set) var isTesting = false
@@ -42,6 +44,7 @@ public final class AppModel {
     private let changesSystemProxy: Bool
     private let page: URL
     private let listSources: [URL]
+    private let meter = AppMeter()
     @ObservationIgnored private var lastListTry = Date.distantPast
     @ObservationIgnored private var core: Core?
     /// Proxy changes run strictly one after another, so a late "on" can never follow an "off".
@@ -111,6 +114,7 @@ public final class AppModel {
         updater?.cancel()
         if changesSystemProxy { proxyQueue.sync { proxy.restore() } }
         live = false
+        meter.stop()
         core?.stop()
         core = nil
         try? FileManager.default.removeItem(at: paths.pid)
@@ -259,7 +263,7 @@ public final class AppModel {
         metricsPort = Ports.free(1).first ?? port + 1
         let config = XrayConfig.main(server: server, routing: data.routing, rules: paths.ruleData(region: data.routing.region),
                                      port: port, metricsPort: metricsPort)
-        let new = try Core(paths: paths, config: config, onExit: { [weak self] in
+        let new = try Core(paths: paths, config: config, onLine: { [meter] in meter.note($0) }, onExit: { [weak self] in
             Task { @MainActor in self?.coreStopped(mine) }
         })
         core = new
@@ -275,6 +279,7 @@ public final class AppModel {
         speed = Usage()
         directSpeed = Usage()
         serviceSpeed = [:]
+        for i in apps.indices { apps[i].speed = 0 }
         problem = nil
         note("Disconnected.")
         live = false
@@ -306,6 +311,7 @@ public final class AppModel {
         loops = []
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
+        meter.stop()
         guard let old = core else { return }
         core = nil
         await countTraffic(from: selectedForCounting)
@@ -336,6 +342,7 @@ public final class AppModel {
     }
 
     private func startLoops(_ mine: Int) {
+        if let core { meter.start(port: port, corePID: core.pid) }
         // Keeps checks on time while Passage has no window open.
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Checking the connection")
         loops = [
@@ -396,6 +403,12 @@ public final class AppModel {
             speed = rate(used)
             directSpeed = rate(direct)
             serviceSpeed = active
+            let before = Dictionary(uniqueKeysWithValues: apps.map { ($0.name, $0.total) })
+            apps = meter.apps.map { app in
+                var app = app
+                app.speed = Int64(Double(app.total - (before[app.name] ?? 0)) / seconds)
+                return app
+            }
         }
         if Date.now.timeIntervalSince(lastSave) > 30 { saveLedger() }
     }

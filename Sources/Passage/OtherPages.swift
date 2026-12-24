@@ -152,19 +152,42 @@ private struct ServiceBreakdown: View {
                 Text("Nothing counted yet. Connect, and services appear here as you use them.").foregroundStyle(.secondary)
             } else {
                 GeometryReader { geo in bar(server, direct, of: server + direct, geo.size.width) }.frame(height: 14).accessibilityHidden(true)
-                Grid(alignment: .trailing, horizontalSpacing: 18, verticalSpacing: 12) {
-                    GridRow {
-                        Text("")
-                        Text("")
-                        Text("Now")
-                        Text("Server")
-                        Text("Direct")
-                    }
-                    .font(.callout).foregroundStyle(.secondary).accessibilityHidden(true)
-                    ForEach(list) { row($0, largest: list.map(\.total).max() ?? 1) }
-                }
+                table("Services", list.map { Row(name: $0.name, server: $0.server.total, direct: $0.direct.total, speed: model.serviceSpeed[$0.id] ?? 0) })
                 Text(note).font(.callout).foregroundStyle(.secondary)
             }
+            if !model.apps.isEmpty {
+                table("Apps", apps).padding(.top, 20)
+                Text("Approximate, since Passage opened. This list isn't saved.").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private struct Row: Identifiable {
+        var name: String, server: Int64, direct: Int64, speed: Int64
+        var id: String { name }
+    }
+
+    /// The ten largest, and the rest as one.
+    private var apps: [Row] {
+        let all = model.apps.map { Row(name: $0.name, server: $0.server, direct: $0.direct, speed: $0.speed) }
+        guard all.count > 11 else { return all }
+        let rest = all[10...]
+        return all[..<10] + [Row(name: "\(rest.count) more apps", server: rest.reduce(0) { $0 + $1.server },
+                                 direct: rest.reduce(0) { $0 + $1.direct }, speed: rest.reduce(0) { $0 + $1.speed })]
+    }
+
+    private func table(_ title: String, _ rows: [Row]) -> some View {
+        let largest = rows.map { $0.server + $0.direct }.max() ?? 1
+        return Grid(alignment: .trailing, horizontalSpacing: 18, verticalSpacing: 12) {
+            GridRow {
+                Text(title).frame(maxWidth: .infinity, alignment: .leading)
+                Text("")
+                Text("Now")
+                Text("Server")
+                Text("Direct")
+            }
+            .font(.callout).foregroundStyle(.secondary)
+            ForEach(rows) { row($0, largest: largest) }
         }
     }
 
@@ -173,15 +196,15 @@ private struct ServiceBreakdown: View {
         return (period == .today ? "" : since) + "Apps that ignore the Mac's proxy settings aren't included."
     }
 
-    private func row(_ s: ServiceUse, largest: Int64) -> some View {
+    private func row(_ s: Row, largest: Int64) -> some View {
         GridRow {
             Text(s.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-            GeometryReader { geo in bar(s.server.total, s.direct.total, of: largest, geo.size.width) }
+            GeometryReader { geo in bar(s.server, s.direct, of: largest, geo.size.width) }
                 .frame(width: 130, height: 8).accessibilityHidden(true)
-            Text(model.serviceSpeed[s.id].map { rate($0) } ?? "").foregroundStyle(.secondary).frame(width: 84, alignment: .trailing)
-                .accessibilityLabel(model.serviceSpeed[s.id].map { "Now \(rate($0))" } ?? "Not in use now")
-            amount(s.server.total, .chartBlue).accessibilityLabel("Server \(formatBytes(s.server.total))")
-            amount(s.direct.total, .routeOrange).accessibilityLabel("Direct \(formatBytes(s.direct.total))")
+            Text(s.speed > 0 ? rate(s.speed) : "").foregroundStyle(.secondary).frame(width: 84, alignment: .trailing)
+                .accessibilityLabel(s.speed > 0 ? "Now \(rate(s.speed))" : "Not in use now")
+            amount(s.server, .chartBlue).accessibilityLabel("Server \(formatBytes(s.server))")
+            amount(s.direct, .routeOrange).accessibilityLabel("Direct \(formatBytes(s.direct))")
         }
         .font(.title3).monospacedDigit()
     }

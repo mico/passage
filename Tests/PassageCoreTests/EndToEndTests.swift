@@ -8,14 +8,22 @@ import Testing
 final class TinyWeb: @unchecked Sendable {
     let port: Int
     private let listener: NWListener
-    init(files: [String: Data] = [:]) throws {
-        port = Ports.free(1)[0]
-        listener = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: UInt16(port))!)
+    init(files: [String: Data] = [:]) async throws {
+        // The system picks the port and holds it, so tests running side by side can't take it.
+        let listener = try NWListener(using: .tcp, on: .any), queue = DispatchQueue(label: "tiny-web")
         listener.newConnectionHandler = { c in
-            c.start(queue: .global())
+            c.start(queue: queue)
             Self.serve(c, files)
         }
-        listener.start(queue: .global())
+        let (states, out) = AsyncStream<NWListener.State>.makeStream()
+        listener.stateUpdateHandler = { out.yield($0) }
+        listener.start(queue: queue)
+        for await state in states {
+            if case .ready = state { break }
+            if case .failed(let error) = state { throw error }
+        }
+        self.listener = listener
+        port = Int(listener.port!.rawValue)
     }
     static func serve(_ c: NWConnection, _ files: [String: Data]) {
         c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, done, error in
@@ -66,7 +74,7 @@ final class LocalServer {
     }
 
     init(_ paths: Paths) async throws {
-        web = try TinyWeb()
+        web = try await TinyWeb()
         let certJSON = try JSONSerialization.jsonObject(with: Data(try Self.xray(paths, ["tls", "cert", "--domain=test.example"]).utf8)) as! [String: Any]
         let pem = (certJSON["certificate"] as! [String]).dropFirst().prefix { !$0.hasPrefix("-----") }.joined()
         let pin = SHA256.hash(data: Data(base64Encoded: pem)!).map { String(format: "%02x", $0) }.joined()
@@ -172,7 +180,7 @@ let page = URL(string: "http://test.example/")!
         // Home network addresses skip the server.
         let home = URLSessionConfiguration.ephemeral
         home.connectionProxyDictionary = Probe.proxy(port)
-        let near = try TinyWeb()
+        let near = try await TinyWeb()
         let (small, _) = try await URLSession(configuration: home).data(from: URL(string: "http://127.0.0.1:\(near.port)/bytes/300000")!)
         #expect(small.count == 300_000)
 

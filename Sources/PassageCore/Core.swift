@@ -86,6 +86,7 @@ public final class Core: @unchecked Sendable {
     private let process = Process()
     private let lock = NSLock()
     private var lines: [String] = []
+    private var unfinished = Data()
     private var stopping = false
     private let onLine: (@Sendable (String) -> Void)?
 
@@ -105,7 +106,8 @@ public final class Core: @unchecked Sendable {
         process.standardError = output
         output.fileHandleForReading.readabilityHandler = { [weak self] h in
             let data = h.availableData
-            if data.isEmpty { h.readabilityHandler = nil } else { self?.append(String(decoding: data, as: UTF8.self)) }
+            if data.isEmpty { h.readabilityHandler = nil }
+            self?.append(data)
         }
         process.terminationHandler = { [weak self] _ in
             guard let self, !self.lock.withLock({ self.stopping }) else { return }
@@ -117,13 +119,22 @@ public final class Core: @unchecked Sendable {
         try? input.fileHandleForWriting.close()
     }
 
-    private func append(_ text: String) {
-        let new = text.split(separator: "\n").map(String.init)
+    /// Text arrives in pieces, so the end waits until its line is complete. No data means there is no more.
+    private func append(_ data: Data) {
+        let whole = lock.withLock { () -> Data in
+            unfinished += data
+            let end = data.isEmpty ? unfinished.endIndex : unfinished.lastIndex(of: 0x0A).map { $0 + 1 } ?? unfinished.startIndex
+            defer { unfinished = Data(unfinished[end...]) }
+            return Data(unfinished[..<end])
+        }
+        let all = String(decoding: whole, as: UTF8.self).split(separator: "\n").map(String.init)
+        // Connections go to the listener only. They would push real messages out of the log, and they name sites.
+        let new = all.filter { !AppMeter.isConnection($0) }
         lock.withLock {
             lines.append(contentsOf: new)
             if lines.count > 400 { lines.removeFirst(lines.count - 400) }
         }
-        new.forEach { onLine?($0) }
+        all.forEach { onLine?($0) }
     }
 
     /// Waits until the core accepts connections, or explains why it stopped.
