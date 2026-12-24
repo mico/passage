@@ -2,11 +2,32 @@
 
 A menu bar app for macOS that shows how good your proxy connection is, and how much of your traffic allowance is left. It uses the [Xray](https://github.com/XTLS/Xray-core) core.
 
+<p align="center">
+  <img src="docs/screenshots/connection.png" width="68%" alt="The Connection page: a good connection through Frankfurt, live speeds on the server and direct lines, and quality over the last hour">
+  <img src="docs/screenshots/panel.png" width="29%" alt="The menu bar panel: connection quality, the server in use and the traffic left">
+</p>
+
 - **Pulse icon**: six bars for the last six checks. Taller is better, and a dot is a failed check.
 - **Honest status**: "connected" only appears after a real page has loaded through the server.
 - **Traffic**: how much went through the server and how much went direct, by service and by app, with live speeds. Also counted per server, with the allowance your provider reports or a limit you set.
 - **Sites**: choose what goes through the server and what goes direct, by site, service or country.
 - **Servers**: VLESS, VMess, Trojan, Shadowsocks and Hysteria2 links, subscriptions, and import from v2rayN.
+
+| Traffic | Servers | Sites |
+| --- | --- | --- |
+| ![Traffic by service, through the server and direct](docs/screenshots/traffic.png) | ![Servers with their recent checks, delay and traffic used](docs/screenshots/servers.png) | ![Which services go through the server and which go direct](docs/screenshots/sites.png) |
+
+The servers and figures in these pictures are made up.
+
+## Install
+
+You need macOS 26 or later.
+
+1. Download `Passage.dmg` from the [latest release](https://github.com/mico/passage/releases/latest), open it, and drag Passage to Applications.
+2. Open Passage. macOS blocks it the first time, because the app isn't notarized by Apple.
+3. Go to System Settings > Privacy & Security, scroll down, and click Open Anyway.
+
+Passage also needs [the Xray core](#the-xray-core).
 
 ## Build
 
@@ -16,7 +37,13 @@ You need macOS 26 or later and Xcode 26 or later.
 ./scripts/build-app.sh
 ```
 
-This makes `build/Passage.app`. It is signed for your own Mac only.
+This makes `build/Passage.app`. It is signed for your own Mac only. To pack it into `build/Passage.dmg`, run `./scripts/build-dmg.sh` afterwards.
+
+To publish a release, push a version tag. GitHub Actions tests and builds the app, then publishes the disk image:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
 
 ## The Xray core
 
