@@ -1,0 +1,56 @@
+name: Release
+
+# Pushing a tag like v0.1.0 publishes a release with the disk image.
+# Running it by hand only builds the disk image, to download from the run's page.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read the version
+        run: |
+          version=0.0.0
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version=${GITHUB_REF_NAME#v}; fi
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tags must look like v1.2.3, not $GITHUB_REF_NAME"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Test
+        run: swift test
+      - name: Build the app
+        run: ./scripts/build-app.sh
+        env:
+          UNIVERSAL: "1"
+          BUILD: ${{ github.run_number }}
+      - name: Build the disk image
+        run: ./scripts/build-dmg.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Passage
+          path: build/Passage.dmg
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Passage
+      - name: Publish the release
+        run: gh release create "$GITHUB_REF_NAME" Passage.dmg --repo "$GITHUB_REPOSITORY" --verify-tag --title "Passage ${GITHUB_REF_NAME#v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
