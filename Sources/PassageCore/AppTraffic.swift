@@ -11,6 +11,28 @@ public struct AppUse: Identifiable, Equatable, Sendable {
     public var total: Int64 { server + direct }
 }
 
+/// What one site used since Passage opened.
+public struct SiteUse: Identifiable, Equatable, Sendable {
+    /// Like "example.com", or a bare address when the app gave no name.
+    public let name: String
+    public var server: Int64 = 0
+    public var direct: Int64 = 0
+    var byApp: [String: Int64] = [:]
+    public var id: String { name }
+    public var total: Int64 { server + direct }
+    /// The apps that used it, largest first.
+    public var apps: [String] { byApp.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.map(\.key) }
+
+    /// "cdn.assets.example.co.uk" belongs to "example.co.uk". Bare addresses stay whole.
+    static func name(host: String) -> String {
+        let host = host.lowercased()
+        let parts = host.split(separator: ".")
+        guard parts.count > 2, !host.contains(":"), let last = parts.last, !last.allSatisfy(\.isNumber) else { return host }
+        let shared: Set<Substring> = ["co", "com", "net", "org", "gov", "edu", "ac"]
+        return parts.suffix(last.count == 2 && shared.contains(parts[parts.count - 2]) ? 3 : 2).joined(separator: ".")
+    }
+}
+
 /// Works out bytes per app from nettop's running totals.
 ///
 /// nettop lists every process with its open connections, and keeps a process's total after a connection closes.
@@ -91,21 +113,28 @@ struct FlowReader {
     }
 }
 
-/// Keeps a figure per app until Passage quits. Nothing is written to disk.
+/// Keeps a figure per app and per site until Passage quits. Nothing is written to disk.
 public final class AppMeter: @unchecked Sendable {
     private let lock = NSLock()
     private var reader: FlowReader?
     private var nettop: Process?
     private var uses: [String: AppUse] = [:]
     private var names: [String: String] = [:]
-    /// Which line each connection took, by the app's port.
-    private var viaServer: [Int: Bool] = [:]
+    /// Where each connection went, by the app's port.
+    private var routes: [Int: (viaServer: Bool, service: String, site: String)] = [:]
+    /// Service id -> site -> use.
+    private var siteUses: [String: [String: SiteUse]] = [:]
     private var core = ""
 
     public init() {}
 
     public var apps: [AppUse] {
         lock.withLock { uses.values.sorted { $0.total == $1.total ? $0.name < $1.name : $0.total > $1.total } }
+    }
+
+    /// The sites behind each service's figure, by service id, largest first.
+    public var sites: [String: [SiteUse]] {
+        lock.withLock { siteUses.mapValues { $0.values.sorted { $0.total == $1.total ? $0.name < $1.name : $0.total > $1.total } } }
     }
 
     func start(port: Int, corePID: Int32) {
@@ -155,23 +184,40 @@ public final class AppMeter: @unchecked Sendable {
         let name = names[use.process] ?? Self.name(use.process)
         names[use.process] = name
         var app = uses[name] ?? AppUse(name: name)
-        if viaServer[use.port] ?? true { app.server += use.bytes } else { app.direct += use.bytes }
+        let route = routes[use.port]
+        if route?.viaServer ?? true { app.server += use.bytes } else { app.direct += use.bytes }
         uses[name] = app
+        guard let route else { return }
+        var site = siteUses[route.service]?[route.site] ?? SiteUse(name: route.site)
+        if route.viaServer { site.server += use.bytes } else { site.direct += use.bytes }
+        site.byApp[name, default: 0] += use.bytes
+        siteUses[route.service, default: [:]][route.site] = site
     }
 
-    /// Notes which line a connection took. The core's line also names the site, which is dropped here.
+    /// Notes where a connection went. Sites stay in memory, and never reach the log or the disk.
     func note(_ line: String) {
-        guard let (port, tag) = Self.connection(line) else { return }
-        lock.withLock { viaServer[port] = Ledger.split(tag).viaServer }
+        guard let (port, host, tag) = Self.connection(line) else { return }
+        let (viaServer, service) = Ledger.split(tag)
+        lock.withLock { routes[port] = (viaServer, service, SiteUse.name(host: host)) }
     }
 
     /// "... from 127.0.0.1:57490 accepted //example.com:443 [local >> direct:apple]"
-    static func connection(_ line: String) -> (port: Int, tag: String)? {
+    static func connection(_ line: String) -> (port: Int, host: String, tag: String)? {
         guard line.hasSuffix("]"), let from = line.range(of: " from "), let accepted = line.range(of: " accepted "),
               from.upperBound < accepted.lowerBound,
               let port = line[from.upperBound..<accepted.lowerBound].split(separator: ":").last.flatMap({ Int($0) }),
               let tag = line.dropLast().split(whereSeparator: { $0 == " " || $0 == "[" }).last else { return nil }
-        return (port, String(tag))
+        return (port, host(line[accepted.upperBound...].prefix { $0 != " " }), String(tag))
+    }
+
+    /// The host in "//example.com:443", "tcp:example.com:80", "http://example.com/page" or "tcp:[2606:4700::1]:443".
+    private static func host(_ target: Substring) -> String {
+        var s = target
+        if let slashes = s.range(of: "//") { s = s[slashes.upperBound...].prefix { $0 != "/" && $0 != "?" } }
+        else if let colon = s.firstIndex(of: ":") { s = s[s.index(after: colon)...] }
+        if s.hasPrefix("[") { return String(s.dropFirst().prefix { $0 != "]" }) }
+        if let colon = s.lastIndex(of: ":"), s[s.index(after: colon)...].allSatisfy(\.isNumber) { s = s[..<colon] }
+        return String(s)
     }
 
     /// Whether a line only reports a connection, including the core's own lookups and ones it turned away.

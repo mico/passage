@@ -72,8 +72,13 @@ public struct Service: Identifiable, Hashable, Sendable {
         Service("telegram", "Telegram", viaServer: true, lists: ["telegram"], domains: ["domain:telegram.org", "domain:t.me"],
                 ips: ["91.108.0.0/16", "149.154.160.0/20", "2001:b28:f23d::/48", "2001:b28:f23f::/48", "2001:67c:4e8::/48"]),
         Service("discord", "Discord", viaServer: true, lists: ["discord"], domains: ["domain:discord.com", "domain:discord.gg", "domain:discordapp.com", "domain:discordapp.net"]),
-        Service("ai", "AI assistants", viaServer: true, lists: ["category-ai-!cn"],
-                domains: ["domain:openai.com", "domain:chatgpt.com", "domain:claude.ai", "domain:anthropic.com"]),
+        Service("claude", "Claude", viaServer: true, lists: ["anthropic"],
+                domains: ["domain:claude.ai", "domain:claude.com", "domain:anthropic.com", "domain:claudeusercontent.com"]),
+        Service("chatgpt", "ChatGPT and OpenAI", viaServer: true, lists: ["openai"],
+                domains: ["domain:openai.com", "domain:chatgpt.com", "domain:oaistatic.com", "domain:oaiusercontent.com"]),
+        // Not "ai": totals saved under that name include Claude and ChatGPT.
+        Service("ai-other", "Other AI assistants", viaServer: true, lists: ["category-ai-!cn"],
+                domains: ["domain:perplexity.ai", "domain:cursor.com", "domain:cursor.sh", "domain:grok.com", "domain:mistral.ai"]),
         Service("github", "GitHub", viaServer: true, lists: ["github"], domains: ["domain:github.com", "domain:githubusercontent.com"]),
     ]
 
@@ -94,6 +99,7 @@ public struct Service: Identifiable, Hashable, Sendable {
     public static func title(_ counted: String) -> String {
         if counted.isEmpty { return "Everything else" }
         if counted == home { return "Home network" }
+        if counted == "ai" { return "AI assistants (earlier)" }
         if counted.hasPrefix("country-") {
             let code = counted.dropFirst(8).uppercased()
             return "Sites in \(Locale.current.localizedString(forRegionCode: code) ?? code)"

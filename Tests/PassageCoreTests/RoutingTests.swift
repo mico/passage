@@ -106,7 +106,7 @@ struct RoutingTests {
         let probe = try await RouteProbe(try LocalServer.paths(), r)
         for (host, tag) in [
             "audio-fa.scdn.co": "direct:spotify", "api.spotify.com": "proxy:spotify", "rr1---sn-abc.googlevideo.com": "proxy:youtube",
-            "www.google.com": "proxy:google", "www.netflix.com": "proxy:netflix", "149.154.167.50": "proxy:telegram", "chatgpt.com": "proxy:ai",
+            "www.google.com": "proxy:google", "www.netflix.com": "proxy:netflix", "149.154.167.50": "proxy:telegram", "chatgpt.com": "proxy:chatgpt", "api.anthropic.com": "proxy:claude", "www.perplexity.ai": "proxy:ai-other",
             "api.github.com": "proxy:github", "files.pythonhosted.org": "proxy:downloads", "registry.npmjs.org": "proxy:downloads", "www.apple.com": "direct:apple", "music.apple.com": "proxy:apple", "www.baidu.com": "direct:country-cn",
             "192.168.1.1": "direct:home", "example.org": "direct", "example.com": "proxy",
         ] { #expect(await probe.tag(host) == tag, "\(host)") }
