@@ -9,7 +9,7 @@ A menu bar app for macOS that shows how good your proxy connection is, and how m
 
 - **Pulse icon**: six bars for the last six checks. Taller is better, and a dot is a failed check.
 - **Honest status**: "connected" only appears after a real page has loaded through the server.
-- **Traffic**: how much went through the server and how much went direct, by service and by app, with live speeds. Also counted per server, with the allowance your provider reports or a limit you set.
+- **Traffic**: how much went through the server and how much went direct, by service and by app, with live speeds. Click a service to see the sites behind it. Also counted per server, with the allowance your provider reports or a limit you set.
 - **Sites**: choose what goes through the server and what goes direct, by site, service or country.
 - **Servers**: VLESS, VMess, Trojan, Shadowsocks and Hysteria2 links, subscriptions, and import from v2rayN.
 
@@ -64,7 +64,7 @@ Services are defined in `Sources/PassageCore/Service.swift`. Most of them and th
 
 Servers are kept in `~/Library/Application Support/Passage`, readable only by your account. They are not encrypted. Your earlier macOS proxy settings are saved before Passage changes them, and put back when you disconnect, quit, or reopen Passage after a crash.
 
-Traffic is stored as totals per server and per service, such as YouTube or Apple. Passage doesn't store which sites you visit. The list of apps on the Traffic page is kept in memory only, and is gone when Passage quits. Its figures come from macOS's `nettop`, so very short connections may be missing.
+Traffic is stored as totals per server and per service, such as YouTube or Apple. Passage doesn't store which sites you visit. The apps and sites on the Traffic page are kept in memory only, and are gone when Passage quits. Their figures come from macOS's `nettop`, so very short connections may be missing.
 
 On Macs that require an administrator password for system-wide settings, Passage asks for it once each time you open it.
 

@@ -26,6 +26,8 @@ public final class AppModel {
     public private(set) var serviceSpeed: [String: Int64] = [:]
     /// What each app used since Passage opened, largest first.
     public private(set) var apps: [AppUse] = []
+    /// The sites behind each service since Passage opened, by service id. Never saved.
+    public private(set) var sites: [String: [SiteUse]] = [:]
     /// Recent test results per server, newest last.
     public private(set) var tests: [String: [Check]] = [:]
     public private(set) var isTesting = false
@@ -403,6 +405,7 @@ public final class AppModel {
             speed = rate(used)
             directSpeed = rate(direct)
             serviceSpeed = active
+            sites = meter.sites
             let before = Dictionary(uniqueKeysWithValues: apps.map { ($0.name, $0.total) })
             apps = meter.apps.map { app in
                 var app = app

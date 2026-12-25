@@ -137,6 +137,7 @@ struct TrafficPage: View {
 private struct ServiceBreakdown: View {
     @Environment(AppModel.self) private var model
     var period: Period
+    @State private var opened: Set<String> = []
 
     var body: some View {
         let list = model.ledger.services(period)
@@ -152,7 +153,7 @@ private struct ServiceBreakdown: View {
                 Text("Nothing counted yet. Connect, and services appear here as you use them.").foregroundStyle(.secondary)
             } else {
                 GeometryReader { geo in bar(server, direct, of: server + direct, geo.size.width) }.frame(height: 14).accessibilityHidden(true)
-                table("Services", list.map { Row(name: $0.name, server: $0.server.total, direct: $0.direct.total, speed: model.serviceSpeed[$0.id] ?? 0) })
+                table("Services", list.map { Row(name: $0.name, server: $0.server.total, direct: $0.direct.total, speed: model.serviceSpeed[$0.id] ?? 0, service: $0.id) })
                 Text(note).font(.callout).foregroundStyle(.secondary)
             }
             if !model.apps.isEmpty {
@@ -164,6 +165,8 @@ private struct ServiceBreakdown: View {
 
     private struct Row: Identifiable {
         var name: String, server: Int64, direct: Int64, speed: Int64
+        /// Set for services, which open to show their sites.
+        var service: String?
         var id: String { name }
     }
 
@@ -178,17 +181,62 @@ private struct ServiceBreakdown: View {
 
     private func table(_ title: String, _ rows: [Row]) -> some View {
         let largest = rows.map { $0.server + $0.direct }.max() ?? 1
-        return Grid(alignment: .trailing, horizontalSpacing: 18, verticalSpacing: 12) {
-            GridRow {
+        // Fixed widths rather than a Grid, so opening a service never moves the columns.
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 18) {
                 Text(title).frame(maxWidth: .infinity, alignment: .leading)
-                Text("")
-                Text("Now")
-                Text("Server")
-                Text("Direct")
+                Text("Now").frame(width: 84, alignment: .trailing)
+                Text("Server").frame(width: 76, alignment: .trailing)
+                Text("Direct").frame(width: 76, alignment: .trailing)
             }
             .font(.callout).foregroundStyle(.secondary)
-            ForEach(rows) { row($0, largest: largest) }
+            ForEach(rows) { r in
+                row(r, largest: largest)
+                if let service = r.service, opened.contains(service) { sites(service) }
+            }
         }
+    }
+
+    /// The largest sites behind a service, and which apps used them.
+    @ViewBuilder private func sites(_ service: String) -> some View {
+        let all = model.sites[service] ?? [], shown = all.prefix(15), rest = all.dropFirst(15)
+        ForEach(shown) { s in
+            site(s.name, s.apps.prefix(2).joined(separator: ", ") + (s.apps.count > 2 ? " and \(s.apps.count - 2) more" : ""), s.server, s.direct)
+        }
+        if !rest.isEmpty {
+            site("\(rest.count) more sites", "", rest.reduce(0) { $0 + $1.server }, rest.reduce(0) { $0 + $1.direct })
+        }
+        Text(all.isEmpty ? "No sites seen since Passage opened. Earlier ones aren't kept."
+            : "Approximate, since Passage opened. Sites are never saved.")
+            .font(.callout).foregroundStyle(.secondary).padding(.leading, 22).padding(.bottom, 8)
+    }
+
+    private func site(_ name: String, _ apps: String, _ server: Int64, _ direct: Int64) -> some View {
+        HStack(spacing: 18) {
+            HStack(spacing: 10) {
+                Text(name).lineLimit(1).truncationMode(.middle).textSelection(.enabled).layoutPriority(1)
+                Text(apps).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .padding(.leading, 22).frame(maxWidth: .infinity, alignment: .leading)
+            amount(server, .chartBlue).accessibilityLabel("Server \(formatBytes(server))")
+            amount(direct, .routeOrange).accessibilityLabel("Direct \(formatBytes(direct))")
+        }
+        .monospacedDigit()
+    }
+
+    /// Opens and closes a service's sites.
+    private func title(_ r: Row, _ service: String) -> some View {
+        let open = opened.contains(service)
+        return Button { opened.formSymmetricDifference([service]) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 14).accessibilityHidden(true)
+                Text(r.name).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain).help(open ? "Hide sites" : "Show sites").accessibilityValue(open ? "Expanded" : "Collapsed")
     }
 
     private var note: String {
@@ -197,8 +245,11 @@ private struct ServiceBreakdown: View {
     }
 
     private func row(_ s: Row, largest: Int64) -> some View {
-        GridRow {
-            Text(s.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 18) {
+            Group {
+                if let service = s.service { title(s, service) } else { Text(s.name).lineLimit(1) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             GeometryReader { geo in bar(s.server, s.direct, of: largest, geo.size.width) }
                 .frame(width: 130, height: 8).accessibilityHidden(true)
             Text(s.speed > 0 ? rate(s.speed) : "").foregroundStyle(.secondary).frame(width: 84, alignment: .trailing)
