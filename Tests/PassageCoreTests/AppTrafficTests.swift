@@ -33,9 +33,26 @@ struct AppTrafficTests {
         #expect(a?.port == 57490 && a?.tag == "direct:home")
         let b = AppMeter.connection("2026/12/24 11:58:02.870040 from tcp:127.0.0.1:57496 accepted tcp:example.com:80 [local -> proxy]")
         #expect(b?.port == 57496 && b?.tag == "proxy")
+        #expect(a?.host == "example.com" && b?.host == "example.com")
+        func host(_ target: String) -> String? { AppMeter.connection("x from 127.0.0.1:5 accepted \(target) [local >> proxy]")?.host }
+        #expect(host("http://example.com/a:1?b=//c") == "example.com" && host("http://example.com:8080/") == "example.com")
+        #expect(host("tcp:1.2.3.4:443") == "1.2.3.4" && host("tcp:[2606:4700::1]:443") == "2606:4700::1")
+        #expect(host("//[2606:4700::1]:443") == "2606:4700::1")
         #expect(AppMeter.isConnection("2026/12/24 11:58:02.87 from DNS accepted https://1.1.1.1/dns-query [dns -> proxy]"))
         #expect(!AppMeter.isConnection("2026/12/24 11:58:02.87 [Error] app: request from here accepted then failed"))
         #expect(AppMeter.connection("2026/12/24 11:58:00 [Warning] core: Xray 26.11.9 started") == nil)
+    }
+
+    @Test func namesSites() {
+        #expect(SiteUse.name(host: "a.b.Example.com") == "example.com" && SiteUse.name(host: "example.com") == "example.com")
+        #expect(SiteUse.name(host: "www.example.co.uk") == "example.co.uk" && SiteUse.name(host: "a.example.io") == "example.io")
+        #expect(SiteUse.name(host: "1.2.3.4") == "1.2.3.4" && SiteUse.name(host: "2606:4700::1") == "2606:4700::1")
+    }
+
+    @Test func tellsAssistantsApart() {
+        #expect(Service.counting("api.anthropic.com") == "claude" && Service.counting("chatgpt.com") == "chatgpt")
+        #expect(Service.counting("cursor.com") == "ai-other")
+        #expect(Service.title("ai") != "ai", "totals from earlier versions still need a name")
     }
 
     @Test func namesApps() {
@@ -65,6 +82,9 @@ extension EndToEndTests {
         #expect(await until(15) { (curl()?.server ?? 0) >= 9_000_000 && (curl()?.direct ?? 0) >= 6_000_000 }, "\(m.apps)")
         // Other tests may run curl too, but never through this port.
         #expect((curl()?.server ?? 0) < 9_100_000 && (curl()?.direct ?? 0) < 6_100_000)
+        let far = m.sites[""]?.first { $0.name == "test.example" }, home = m.sites[Service.home]?.first { $0.name == "127.0.0.1" }
+        #expect((far?.server ?? 0) >= 9_000_000 && far?.direct == 0 && far?.apps == ["curl"], "\(m.sites)")
+        #expect((home?.direct ?? 0) >= 6_000_000 && home?.server == 0)
         #expect(!m.coreLog.contains { $0.contains(" accepted ") }, "the list of connections must not reach the log")
         m.shutdown()
     }
