@@ -62,22 +62,36 @@ struct AppTrafficTests {
         #expect(AppMeter.name("gone.99999999") == "gone")
     }
 
-    @Test func nettopRests() async throws {
+    @Test func nettopReportsAtOnceAndRests() async throws {
+        func run(_ tool: String, _ args: [String]) throws -> String {
+            let p = Process(), out = Pipe()
+            p.executableURL = URL(filePath: tool)
+            p.arguments = args
+            p.standardOutput = out
+            try p.run()
+            return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // Lists only this process, which has little open, like a Mac where little happens.
+        let web = try await TinyWeb(), session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        _ = try await session.data(from: URL(string: "http://127.0.0.1:\(web.port)/")!)
         let meter = AppMeter()
-        meter.start(port: 1, corePID: 0)
+        meter.start(port: 1, corePID: 0, only: getpid())
         defer { meter.stop() }
-        let nettop = try #require(meter.nettop)
-        try await Task.sleep(for: .seconds(4))
-        #expect(nettop.isRunning)
-        let p = Process(), out = Pipe()
-        p.executableURL = URL(filePath: "/bin/ps")
-        p.arguments = ["-o", "time=", "-p", "\(nettop.processIdentifier)"]
-        p.standardOutput = out
-        try p.run()
+        let script = try #require(meter.nettop)
+        // The first start on a fresh Mac can be slow. Held back in a pipe, this little would take minutes.
+        let end = Date.now.addingTimeInterval(20)
+        while meter.listings < 3, Date.now < end { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(script.isRunning && meter.listings >= 3, "\(meter.listings) listings")
+        let nettop = try run("/usr/bin/pgrep", ["-P", "\(script.processIdentifier)"])
+        #expect(Int32(nettop) != nil)
         // Like "0:00.06". Spinning takes at least a second of processor time for each second.
-        let time = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        let parts = time.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":").compactMap { Double($0) }
+        let time = try run("/bin/ps", ["-o", "time=", "-p", nettop])
+        let parts = time.split(separator: ":").compactMap { Double($0) }
         #expect(parts.count == 2 && parts[0] == 0 && parts[1] < 1, "nettop used \(time)")
+        meter.stop()
+        try await Task.sleep(for: .seconds(1))
+        #expect(try run("/bin/ps", ["-o", "pid=", "-p", nettop]).isEmpty, "nettop is still running")
     }
 }
 
