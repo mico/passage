@@ -212,7 +212,8 @@ let page = URL(string: "http://test.example/")!
         m.disconnect()
         #expect(await until { mac.web("Wi-Fi") == "true 127.0.0.1:7890" && !Ports.isListening(port) })
         #expect(mac.web("USB LAN").hasPrefix("false") && m.phase == .off)
-        #expect(paths.load(Ledger.self, from: paths.ledger)!.usage(first, .today).total > 2_000_000)
+        // The totals are saved just after the port closes.
+        #expect(await until { (paths.load(Ledger.self, from: paths.ledger)?.usage(first, .today).total ?? 0) > 2_000_000 })
     }
 
     @Test func deadServerNeverTouchesTheMac() async throws {

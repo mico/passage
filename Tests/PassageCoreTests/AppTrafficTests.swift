@@ -101,7 +101,8 @@ extension EndToEndTests {
         // Other tests may run curl too, but never through this port.
         #expect((curl()?.server ?? 0) < 9_100_000 && (curl()?.direct ?? 0) < 6_100_000)
         let far = m.sites[""]?.first { $0.name == "test.example" }, home = m.sites[Service.home]?.first { $0.name == "127.0.0.1" }
-        #expect((far?.server ?? 0) >= 9_000_000 && far?.direct == 0 && far?.apps == ["curl"], "\(m.sites)")
+        // Passage's own connection check loads a page from the same site, so curl only has to come first.
+        #expect((far?.server ?? 0) >= 9_000_000 && far?.direct == 0 && far?.apps.first == "curl", "\(m.sites)")
         #expect((home?.direct ?? 0) >= 6_000_000 && home?.server == 0)
         #expect(!m.coreLog.contains { $0.contains(" accepted ") }, "the list of connections must not reach the log")
         m.shutdown()
