@@ -117,7 +117,9 @@ struct FlowReader {
 public final class AppMeter: @unchecked Sendable {
     private let lock = NSLock()
     private var reader: FlowReader?
+    /// The script tool, with nettop as its child.
     private(set) var nettop: Process?
+    private(set) var listings = 0
     private var uses: [String: AppUse] = [:]
     private var names: [String: String] = [:]
     /// Where each connection went, by the app's port.
@@ -137,12 +139,16 @@ public final class AppMeter: @unchecked Sendable {
         lock.withLock { siteUses.mapValues { $0.values.sorted { $0.total == $1.total ? $0.name < $1.name : $0.total > $1.total } } }
     }
 
-    func start(port: Int, corePID: Int32) {
+    /// A process given as `only` limits the listings to it, for tests.
+    func start(port: Int, corePID: Int32, only: Int32? = nil) {
         stop()
         let p = Process(), out = Pipe()
-        p.executableURL = URL(filePath: "/usr/bin/nettop")
+        // Into a pipe, nettop holds its listings back until it has 16 KB, which takes minutes on a quiet Mac.
+        // script gives it a terminal, where each listing comes at once, and takes it along when Passage goes away.
+        p.executableURL = URL(filePath: "/usr/bin/script")
         // Endless listings every two seconds, of connections inside this Mac only.
-        p.arguments = ["-L", "0", "-s", "2", "-x", "-n", "-m", "tcp", "-t", "loopback", "-J", "bytes_in,bytes_out"]
+        p.arguments = ["-q", "/dev/null", "/usr/bin/nettop", "-L", "0", "-s", "2", "-x", "-n", "-m", "tcp", "-t", "loopback",
+                       "-J", "bytes_in,bytes_out"] + (only.map { ["-p", "\($0)"] } ?? [])
         // nettop watches its input for keys. An empty one, like /dev/null, keeps it spinning on a full core.
         p.standardInput = Pipe()
         p.standardOutput = out
@@ -176,7 +182,9 @@ public final class AppMeter: @unchecked Sendable {
     private func take(_ text: String, from source: Process) {
         lock.withLock {
             guard nettop === source else { return }
-            for line in text.split(separator: "\n") {
+            // A terminal ends lines with a return and a newline, which Swift takes as one character.
+            for line in text.split(whereSeparator: \.isNewline) {
+                if line.hasPrefix(",") { listings += 1 }
                 for use in reader?.read(String(line)) ?? [] where !use.process.hasSuffix(core) { add(use) }
             }
         }
