@@ -117,7 +117,7 @@ struct FlowReader {
 public final class AppMeter: @unchecked Sendable {
     private let lock = NSLock()
     private var reader: FlowReader?
-    private var nettop: Process?
+    private(set) var nettop: Process?
     private var uses: [String: AppUse] = [:]
     private var names: [String: String] = [:]
     /// Where each connection went, by the app's port.
@@ -143,6 +143,8 @@ public final class AppMeter: @unchecked Sendable {
         p.executableURL = URL(filePath: "/usr/bin/nettop")
         // Endless listings every two seconds, of connections inside this Mac only.
         p.arguments = ["-L", "0", "-s", "2", "-x", "-n", "-m", "tcp", "-t", "loopback", "-J", "bytes_in,bytes_out"]
+        // nettop watches its input for keys. An empty one, like /dev/null, keeps it spinning on a full core.
+        p.standardInput = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
         lock.withLock {

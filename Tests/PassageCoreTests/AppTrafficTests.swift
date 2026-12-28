@@ -61,6 +61,24 @@ struct AppTrafficTests {
         #expect(AppMeter.name(path: "/opt/homebrew/bin/uv") == "uv")
         #expect(AppMeter.name("gone.99999999") == "gone")
     }
+
+    @Test func nettopRests() async throws {
+        let meter = AppMeter()
+        meter.start(port: 1, corePID: 0)
+        defer { meter.stop() }
+        let nettop = try #require(meter.nettop)
+        try await Task.sleep(for: .seconds(4))
+        #expect(nettop.isRunning)
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(filePath: "/bin/ps")
+        p.arguments = ["-o", "time=", "-p", "\(nettop.processIdentifier)"]
+        p.standardOutput = out
+        try p.run()
+        // Like "0:00.06". Spinning takes at least a second of processor time for each second.
+        let time = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let parts = time.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":").compactMap { Double($0) }
+        #expect(parts.count == 2 && parts[0] == 0 && parts[1] < 1, "nettop used \(time)")
+    }
 }
 
 extension EndToEndTests {
