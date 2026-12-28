@@ -71,13 +71,18 @@ struct AppTrafficTests {
             try p.run()
             return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        // Lists only this process, which has little open, like a Mac where little happens.
+        let web = try await TinyWeb(), session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        _ = try await session.data(from: URL(string: "http://127.0.0.1:\(web.port)/")!)
         let meter = AppMeter()
-        // Lists one process without connections, like a Mac where little happens.
-        meter.start(port: 1, corePID: 0, only: 1)
+        meter.start(port: 1, corePID: 0, only: getpid())
         defer { meter.stop() }
         let script = try #require(meter.nettop)
-        try await Task.sleep(for: .seconds(5))
-        #expect(script.isRunning && meter.listings >= 2, "\(meter.listings) listings")
+        // The first start on a fresh Mac can be slow. Held back in a pipe, this little would take minutes.
+        let end = Date.now.addingTimeInterval(20)
+        while meter.listings < 3, Date.now < end { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(script.isRunning && meter.listings >= 3, "\(meter.listings) listings")
         let nettop = try run("/usr/bin/pgrep", ["-P", "\(script.processIdentifier)"])
         #expect(Int32(nettop) != nil)
         // Like "0:00.06". Spinning takes at least a second of processor time for each second.
