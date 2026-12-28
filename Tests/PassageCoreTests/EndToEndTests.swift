@@ -48,13 +48,15 @@ final class LocalServer {
     let core: Core
     let servers: [Server]
     let web: TinyWeb
-    static let bin = Paths.v2rayNBins.first { FileManager.default.isExecutableFile(atPath: $0.appending(path: "xray/xray").path) }
+    /// PASSAGE_TEST_CORE names a folder made by scripts/fetch-core.sh. Otherwise v2rayN's core is used.
+    static let custom = ProcessInfo.processInfo.environment["PASSAGE_TEST_CORE"].map { URL(filePath: $0) }
+    static let bin = (custom.map { [$0] } ?? Paths.v2rayNBins).first { FileManager.default.isExecutableFile(atPath: $0.appending(path: "xray/xray").path) }
 
     static func paths() throws -> Paths {
         // Shares one copy of the core; everything else is separate per test.
-        let shared = Paths(home: FileManager.default.temporaryDirectory.appending(path: "passage-test-core"))
+        let shared = Paths(home: FileManager.default.temporaryDirectory.appending(path: custom == nil ? "passage-test-core" : "passage-test-core-custom"))
         lock.lock(); defer { lock.unlock() }
-        try shared.installCore()
+        try shared.installCore(from: bin.map { [$0] } ?? [])
         let p = Paths(home: FileManager.default.temporaryDirectory.appending(path: "passage-test-" + UUID().uuidString))
         try p.prepare()
         try FileManager.default.createSymbolicLink(at: p.bin, withDestinationURL: shared.bin)

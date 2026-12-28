@@ -3,11 +3,22 @@ import Foundation
 /// Where Passage keeps its files, and where it finds the Xray core.
 public struct Paths: Sendable {
     public var home: URL
-    public init(home: URL) { self.home = home }
+    /// The core and site lists inside the app, laid out like v2rayN's bin folder. Nil when it was built without them.
+    public var bundled: URL?
+    public init(home: URL, bundled: URL? = nil) {
+        self.home = home
+        self.bundled = bundled
+    }
 
     public static var standard: Paths {
-        if let custom = ProcessInfo.processInfo.environment["PASSAGE_HOME"] { return Paths(home: URL(filePath: custom)) }
-        return Paths(home: URL.applicationSupportDirectory.appending(path: "Passage"))
+        if let custom = ProcessInfo.processInfo.environment["PASSAGE_HOME"] { return Paths(home: URL(filePath: custom), bundled: inApp) }
+        return Paths(home: URL.applicationSupportDirectory.appending(path: "Passage"), bundled: inApp)
+    }
+
+    private static var inApp: URL? {
+        guard let bin = Bundle.main.resourceURL?.appending(path: "bin"),
+              FileManager.default.isExecutableFile(atPath: bin.appending(path: "xray/xray").path) else { return nil }
+        return bin
     }
 
     public var data: URL { home.appending(path: "servers.json") }
@@ -17,7 +28,10 @@ public struct Paths: Sendable {
     public var bin: URL { home.appending(path: "bin") }
     /// Where new site lists wait until they are checked.
     public var newLists: URL { home.appending(path: "new-lists") }
-    public var core: URL { bin.appending(path: "xray") }
+    /// The app's own core comes first and runs from where it is, so updating Passage also updates Xray.
+    public var core: URL { bundled?.appending(path: "xray/xray") ?? copiedCore }
+    /// The core copied from v2rayN or added by hand, for a Passage built without one.
+    var copiedCore: URL { bin.appending(path: "xray") }
 
     public func prepare() throws {
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -40,21 +54,33 @@ public struct Paths: Sendable {
         return nil
     }
 
-    /// Copies the core from v2rayN when Passage has none, so removing v2rayN later is safe.
+    /// Copies the site lists out of the app, since they are updated in place. Without a core in the app,
+    /// copies both from v2rayN, so removing v2rayN later is safe.
     public func installCore(from sources: [URL] = Paths.v2rayNBins) throws {
         let fm = FileManager.default
+        if let bundled {
+            try prepare()
+            try copyLists(from: [bundled])
+            return
+        }
         if fm.isExecutableFile(atPath: core.path) { return }
         guard let source = sources.first(where: { fm.isExecutableFile(atPath: $0.appending(path: "xray/xray").path) }) else {
             throw PassageError("Passage needs the Xray core. Put the xray file in \(bin.path), or install v2rayN once so Passage can copy it.")
         }
         try prepare()
+        try copyLists(from: sources)
+        try fm.copyItem(at: source.appending(path: "xray/xray"), to: core)
+    }
+
+    /// Adds only the lists that are missing, so newer ones stay.
+    private func copyLists(from sources: [URL]) throws {
+        let fm = FileManager.default
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)
         for name in RuleLists.files where !fm.fileExists(atPath: bin.appending(path: name).path) {
             if let found = sources.map({ $0.appending(path: name) }).first(where: { fm.fileExists(atPath: $0.path) }) {
                 try fm.copyItem(at: found, to: bin.appending(path: name))
             }
         }
-        try fm.copyItem(at: source.appending(path: "xray/xray"), to: core)
     }
 
     public static var v2rayNBins: [URL] {
@@ -200,8 +226,10 @@ public final class Core: @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: paths.pid) }
         guard let text = try? String(contentsOf: paths.pid, encoding: .utf8), let pid = Int32(text), pid > 1 else { return }
         var buffer = [CChar](repeating: 0, count: 4096)
-        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0,
-              URL(filePath: String(cString: buffer)).resolvingSymlinksInPath() == paths.core.resolvingSymlinksInPath() else { return }
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return }
+        let running = URL(filePath: String(cString: buffer)).resolvingSymlinksInPath()
+        // An earlier version may have started its copied core.
+        guard [paths.core, paths.copiedCore].contains(where: { $0.resolvingSymlinksInPath() == running }) else { return }
         kill(pid, SIGTERM)
     }
 

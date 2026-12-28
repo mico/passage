@@ -573,8 +573,8 @@ public final class AppModel {
             // The files are large, so don't keep retrying when they can't be reached.
             guard Date.now.timeIntervalSince(listsUpdated ?? .distantPast) >= age, Date.now.timeIntervalSince(lastListTry) >= 6 * 3600 else { return }
         }
-        // Nothing to update before the first server is used.
-        guard age == 0 || FileManager.default.isExecutableFile(atPath: paths.core.path) else { return }
+        // Nothing to update before there are lists, or a server to use them with.
+        guard age == 0 || ((listsUpdated != nil || !data.servers.isEmpty) && FileManager.default.isExecutableFile(atPath: paths.core.path)) else { return }
         isUpdatingLists = true
         defer { isUpdatingLists = false }
         lastListTry = .now
