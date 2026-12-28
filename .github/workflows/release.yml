@@ -26,7 +26,10 @@ jobs:
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Test
-        run: swift test
+        run: ./scripts/fetch-core.sh && swift test
+        env:
+          UNIVERSAL: "1"
+          PASSAGE_TEST_CORE: ${{ github.workspace }}/.build/core
       - name: Build the app
         run: ./scripts/build-app.sh
         env:

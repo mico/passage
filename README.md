@@ -1,6 +1,6 @@
 # Passage
 
-A menu bar app for macOS that shows how good your proxy connection is, and how much of your traffic allowance is left. It uses the [Xray](https://github.com/XTLS/Xray-core) core.
+A VPN app for macOS. It connects you through your own servers or a provider's subscription, and lets you choose which sites and services use the VPN and which go direct. Use it from its window or from the menu bar. It runs on the [Xray](https://github.com/XTLS/Xray-core) core.
 
 <p align="center">
   <img src="docs/screenshots/connection.png" width="68%" alt="The Connection page: a good connection through Frankfurt, live speeds on the server and direct lines, and quality over the last hour">
@@ -27,7 +27,7 @@ You need macOS 26 or later.
 2. Open Passage. macOS blocks it the first time, because the app isn't notarized by Apple.
 3. Go to System Settings > Privacy & Security, scroll down, and click Open Anyway.
 
-Passage also needs [the Xray core](#the-xray-core).
+The Xray core and the site lists are included.
 
 ## Build
 
@@ -37,7 +37,7 @@ You need macOS 26 or later and Xcode 26 or later.
 ./scripts/build-app.sh
 ```
 
-This makes `build/Passage.app`. It is signed for your own Mac only. To pack it into `build/Passage.dmg`, run `./scripts/build-dmg.sh` afterwards.
+This downloads the Xray core and the site lists the first time, checks them, and makes `build/Passage.app`. It is signed for your own Mac only. To pack it into `build/Passage.dmg`, run `./scripts/build-dmg.sh` afterwards.
 
 To publish a release, push a version tag. GitHub Actions tests and builds the app, then publishes the disk image:
 
@@ -47,7 +47,9 @@ git tag v0.1.0 && git push origin v0.1.0
 
 ## The Xray core
 
-Passage doesn't include Xray. On first use it copies the core from v2rayN if that is installed. Otherwise put `xray`, `geoip.dat` and `geosite.dat` in `~/Library/Application Support/Passage/bin`.
+Xray runs from inside the app, so updating Passage also updates Xray. The version is set in `scripts/fetch-core.sh`. The site lists are copied to `~/Library/Application Support/Passage/bin`, where Passage keeps them up to date.
+
+A Passage started with `swift run` has no core inside. It copies the core from v2rayN if that is installed. Otherwise put `xray`, `geoip.dat` and `geosite.dat` in that `bin` folder.
 
 ## Smart routing
 
@@ -76,10 +78,14 @@ swift test
 
 To also check the published site lists, set `PASSAGE_TEST_LISTS=1`. This downloads about 30 MB.
 
-The end-to-end tests run a local Xray server and never change your Mac's proxy settings. They are skipped when no core is found.
+The end-to-end tests run a local Xray server and never change your Mac's proxy settings. They use the core from v2rayN, and are skipped when there is none. To test with the core that ships in the app, run `./scripts/fetch-core.sh` and set `PASSAGE_TEST_CORE="$PWD/.build/core"`.
 
 To try the app without touching the system proxy, set `PASSAGE_NO_SYSTEM_PROXY=1`. Set `PASSAGE_HOME` to use a different data folder.
 
 ## Not supported yet
 
 TUN mode (apps that ignore the system proxy), other cores, TUIC, WireGuard and Shadowsocks plugins.
+
+## Licenses
+
+Xray and the site lists have their own licenses, which are in [licenses](licenses/README.md) and inside the app. `geoip.dat` includes GeoLite2 data created by [MaxMind](https://www.maxmind.com).
