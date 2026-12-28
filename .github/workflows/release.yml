@@ -26,7 +26,8 @@ jobs:
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Test
-        run: ./scripts/fetch-core.sh && swift test
+        # One at a time: many tests start their own Xray, and together they are too much for GitHub's small Macs.
+        run: ./scripts/fetch-core.sh && swift test --no-parallel
         env:
           UNIVERSAL: "1"
           PASSAGE_TEST_CORE: ${{ github.workspace }}/.build/core
